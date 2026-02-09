@@ -1,0 +1,100 @@
+<?php
+// AXIS CORE v6.6 - Secure File Handling
+header('Content-Type: application/json');
+header('Access-Control-Allow-Origin: *'); 
+date_default_timezone_set('Asia/Shanghai');
+
+$ADMIN_PASS = "yiluo200";
+$DB_FILE = 'axis_db.sqlite';
+$UPLOAD_DIR = 'uploads/';
+
+// 1. 初始化环境 (DB & 文件夹)
+if (!file_exists($UPLOAD_DIR)) mkdir($UPLOAD_DIR, 0777, true);
+
+try {
+    $db = new PDO("sqlite:$DB_FILE");
+    $db->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
+    $db->exec("CREATE TABLE IF NOT EXISTS works (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        category TEXT, title TEXT, cover_img TEXT, content TEXT,
+        tags TEXT DEFAULT '[]', likes INTEGER DEFAULT 0,
+        date DATETIME DEFAULT CURRENT_TIMESTAMP
+    )");
+} catch(PDOException $e) {
+    http_response_code(500);
+    echo json_encode(['status'=>'error', 'msg'=>'DB Error: '.$e->getMessage()]); exit;
+}
+
+$action = $_POST['action'] ?? $_GET['action'] ?? '';
+
+// --- PUBLIC READ ---
+if ($action === 'get_works') {
+    $cat = $_GET['category'] ?? 'all';
+    $sql = "SELECT * FROM works WHERE category = ? ORDER BY date DESC";
+    $stmt = $db->prepare($sql);
+    $stmt->execute([$cat]);
+    echo json_encode($stmt->fetchAll(PDO::FETCH_ASSOC));
+    exit;
+}
+
+// --- PROTECTED WRITE ---
+// 简单验证: 实际生产环境建议使用 Session 或 Token
+$pass = $_POST['password'] ?? '';
+if ($pass !== $ADMIN_PASS) {
+    echo json_encode(['status'=>'error', 'msg'=>'Auth Failed']); 
+    exit;
+}
+
+// 2. 图片上传处理 (新增)
+if ($action === 'upload_img') {
+    if (!isset($_FILES['file']) || $_FILES['file']['error'] !== UPLOAD_ERR_OK) {
+        echo json_encode(['status'=>'error', 'msg'=>'File Error']); exit;
+    }
+
+    $f = $_FILES['file'];
+    $ext = strtolower(pathinfo($f['name'], PATHINFO_EXTENSION));
+    $allowed = ['jpg', 'jpeg', 'png', 'gif', 'webp'];
+
+    if (!in_array($ext, $allowed)) {
+        echo json_encode(['status'=>'error', 'msg'=>'Invalid Format']); exit;
+    }
+
+    // 生成唯一文件名防止覆盖
+    $newName = uniqid('img_') . '.' . $ext;
+    $targetPath = $UPLOAD_DIR . $newName;
+
+    if (move_uploaded_file($f['tmp_name'], $targetPath)) {
+        echo json_encode(['status'=>'success', 'url' => $targetPath]);
+    } else {
+        echo json_encode(['status'=>'error', 'msg'=>'Move Failed']);
+    }
+    exit;
+}
+
+// 3. 数据库操作
+if ($action === 'add_work') {
+    $stmt = $db->prepare("INSERT INTO works (category, title, content) VALUES (?, ?, ?)");
+    $stmt->execute([$_POST['category'], $_POST['title'], 'New Content']);
+    echo json_encode(['status'=>'success']);
+}
+
+elseif ($action === 'delete_work') {
+    // 可选: 删除记录时同时也删除关联的图片文件，这里暂时只删库
+    $db->prepare("DELETE FROM works WHERE id = ?")->execute([$_POST['id']]);
+    echo json_encode(['status'=>'success']);
+}
+
+elseif ($action === 'update_text') {
+    $stmt = $db->prepare("UPDATE works SET content = ? WHERE id = ?");
+    $stmt->execute([$_POST['content'], $_POST['id']]);
+    echo json_encode(['status'=>'success']);
+}
+
+elseif ($action === 'update_img') {
+    $stmt = $db->prepare("UPDATE works SET cover_img = ? WHERE id = ?");
+    $stmt->execute([$_POST['path'], $_POST['id']]);
+    echo json_encode(['status'=>'success']);
+}
+
+exit;
+?>
